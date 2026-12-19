@@ -148,18 +148,9 @@ namespace PdfReader
             try { _association = GetService<IFileAssociationService>(); }
             catch { _association = null; }
 
-            // 将 PDF 注册到宿主统一「打开」对话框；旧宿主未提供该服务时保留插件内的打开入口。
-            try
-            {
-                var openFormats = GetService<IOpenFileFormatService>();
-                if (openFormats != null
-                    && !openFormats.RegisterFormat("PDF 文档", new[] { ".pdf" }, OpenPdfFromHost))
-                    Log("注册宿主 PDF 打开格式失败。");
-            }
-            catch (Exception ex)
-            {
-                LogError("注册宿主 PDF 打开格式失败", ex);
-            }
+            // 将 PDF 注册到宿主统一「打开」对话框；通过反射探测可选服务，
+            // 避免插件固定引用的旧版 SDK NuGet 包缺少该接口时无法编译。
+            RegisterHostPdfFormat();
 
             RegisterToolbarButton(host);
             Log("工具栏组件「" + Strings.PluginName + "」已注册。");
@@ -412,6 +403,58 @@ namespace PdfReader
             }
 
             await OpenDocumentAsync(dialog.FileName, 0).ConfigureAwait(false);
+        }
+
+        private void RegisterHostPdfFormat()
+        {
+            try
+            {
+                var serviceType = typeof(IPluginHost).Assembly.GetType(
+                    "Ink_Canvas.Plugins.IOpenFileFormatService", throwOnError: false);
+                if (serviceType == null || Host == null)
+                {
+                    Log("当前宿主 SDK 未提供统一打开格式服务，保留插件内的 PDF 打开入口。");
+                    return;
+                }
+
+                System.Reflection.MethodInfo getService = null;
+                foreach (var candidate in Host.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance))
+                {
+                    if (candidate.Name == "GetService"
+                        && candidate.IsGenericMethodDefinition
+                        && candidate.GetGenericArguments().Length == 1
+                        && candidate.GetParameters().Length == 0)
+                    {
+                        getService = candidate.MakeGenericMethod(serviceType);
+                        break;
+                    }
+                }
+
+                var service = getService?.Invoke(Host, null);
+                var register = serviceType.GetMethod("RegisterFormat");
+                if (service == null || register == null)
+                {
+                    Log("当前宿主未注册统一打开格式服务，保留插件内的 PDF 打开入口。");
+                    return;
+                }
+
+                var registered = register.Invoke(service, new object[]
+                {
+                    "PDF 文档",
+                    new[] { ".pdf" },
+                    new Func<string, bool>(OpenPdfFromHost)
+                });
+                if (registered is bool success && !success)
+                    Log("注册宿主 PDF 打开格式失败。");
+            }
+            catch (TargetInvocationException ex)
+            {
+                LogError("注册宿主 PDF 打开格式失败", ex.InnerException ?? ex);
+            }
+            catch (Exception ex)
+            {
+                LogError("注册宿主 PDF 打开格式失败", ex);
+            }
         }
 
         private bool OpenPdfFromHost(string path)
