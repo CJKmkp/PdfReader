@@ -199,11 +199,10 @@ namespace PdfReader
                 {
                     _popup = new ReaderPopupContent(this);
                     return _popup;
-                },
-                VisibilityCondition = () => IsDocumentOpen,
-                BindVisibilityRefresh = RegisterToolbarVisibilityRefresher
+                }
             };
 
+            ConfigureToolbarVisibility(item);
             host.RegisterToolbarItem(item);
             RegisterBoardToolbarItem(host, item, iconMarkup);
         }
@@ -218,15 +217,13 @@ namespace PdfReader
         {
             try
             {
-                host.RegisterBoardToolbarItem(new PluginToolbarItemInfo
+                var boardItem = new PluginToolbarItemInfo
                 {
                     Id = item.Id,
                     DisplayName = item.DisplayName,
                     Description = item.Description,
                     IconGeometry = item.IconGeometry,
                     PopupContentFactory = item.PopupContentFactory,
-                    VisibilityCondition = item.VisibilityCondition,
-                    BindVisibilityRefresh = item.BindVisibilityRefresh,
                     ViewFactory = () =>
                     {
                         // 用宿主自己的板工具栏按钮（BoardToolbarButton）：图标 20×20、文字 12 号、
@@ -283,11 +280,35 @@ namespace PdfReader
                         };
                         return button;
                     }
-                });
+                };
+                ConfigureToolbarVisibility(boardItem);
+                host.RegisterBoardToolbarItem(boardItem);
             }
             catch (Exception ex)
             {
                 LogError("注册白板工具栏 PDF 组件失败（宿主 SDK 可能较旧）", ex);
+            }
+        }
+
+        /// <summary>
+        /// 使用反射配置可选的工具栏显隐扩展，避免插件因引用旧版 SDK NuGet 包而无法编译。
+        /// 新宿主识别这些属性；旧宿主忽略，PDF 阅读与文件关联功能保持兼容。
+        /// </summary>
+        private void ConfigureToolbarVisibility(PluginToolbarItemInfo item)
+        {
+            if (item == null) return;
+
+            try
+            {
+                var type = item.GetType();
+                type.GetProperty("VisibilityCondition")?.SetValue(
+                    item, new Func<bool>(() => IsDocumentOpen));
+                type.GetProperty("BindVisibilityRefresh")?.SetValue(
+                    item, new Action<Action>(RegisterToolbarVisibilityRefresher));
+            }
+            catch (Exception ex)
+            {
+                Log("当前宿主 SDK 不支持插件工具栏显隐条件：" + ex.Message);
             }
         }
 
