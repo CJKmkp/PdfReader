@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -32,6 +33,8 @@ namespace PdfReader
             "M9,13 L15,13 M9,16 L15,16 M9,19 L13,19";
 
         private readonly object _gate = new object();
+        private readonly object _toolbarVisibilityGate = new object();
+        private readonly List<Action> _toolbarVisibilityRefreshers = new List<Action>();
         private string _configPath;
         private ReaderConfig _config;
         private ICanvasCompositionService _composition;
@@ -145,6 +148,19 @@ namespace PdfReader
             try { _association = GetService<IFileAssociationService>(); }
             catch { _association = null; }
 
+            // 将 PDF 注册到宿主统一「打开」对话框；旧宿主未提供该服务时保留插件内的打开入口。
+            try
+            {
+                var openFormats = GetService<IOpenFileFormatService>();
+                if (openFormats != null
+                    && !openFormats.RegisterFormat("PDF 文档", new[] { ".pdf" }, OpenPdfFromHost))
+                    Log("注册宿主 PDF 打开格式失败。");
+            }
+            catch (Exception ex)
+            {
+                LogError("注册宿主 PDF 打开格式失败", ex);
+            }
+
             RegisterToolbarButton(host);
             Log("工具栏组件「" + Strings.PluginName + "」已注册。");
         }
@@ -183,7 +199,9 @@ namespace PdfReader
                 {
                     _popup = new ReaderPopupContent(this);
                     return _popup;
-                }
+                },
+                VisibilityCondition = () => IsDocumentOpen,
+                BindVisibilityRefresh = RegisterToolbarVisibilityRefresher
             };
 
             host.RegisterToolbarItem(item);
@@ -207,6 +225,8 @@ namespace PdfReader
                     Description = item.Description,
                     IconGeometry = item.IconGeometry,
                     PopupContentFactory = item.PopupContentFactory,
+                    VisibilityCondition = item.VisibilityCondition,
+                    BindVisibilityRefresh = item.BindVisibilityRefresh,
                     ViewFactory = () =>
                     {
                         // 用宿主自己的板工具栏按钮（BoardToolbarButton）：图标 20×20、文字 12 号、
@@ -371,6 +391,22 @@ namespace PdfReader
             }
 
             await OpenDocumentAsync(dialog.FileName, 0).ConfigureAwait(false);
+        }
+
+        private bool OpenPdfFromHost(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+                return false;
+
+            // 宿主在 UI 线程派发此回调；打开流程自行处理异步异常与窗口状态恢复。
+            if (_isWhiteboardMode && _canvasInkService != null)
+            {
+                try { _canvasInkService.ExitWhiteboard(); }
+                catch (Exception ex) { LogError("从宿主打开 PDF 前退出白板失败", ex); }
+            }
+
+            _ = OpenDocumentAsync(path, 0);
+            return true;
         }
 
         internal async Task OpenDocumentAsync(string path, int initialPage)
@@ -795,6 +831,28 @@ namespace PdfReader
         {
             _statusText = text ?? string.Empty;
             RefreshPopup();
+            RefreshToolbarVisibility();
+        }
+
+        private void RegisterToolbarVisibilityRefresher(Action refresh)
+        {
+            if (refresh == null) return;
+            lock (_toolbarVisibilityGate)
+                _toolbarVisibilityRefreshers.Add(refresh);
+            refresh();
+        }
+
+        private void RefreshToolbarVisibility()
+        {
+            Action[] refreshers;
+            lock (_toolbarVisibilityGate)
+                refreshers = _toolbarVisibilityRefreshers.ToArray();
+
+            foreach (var refresh in refreshers)
+            {
+                try { refresh(); }
+                catch (Exception ex) { LogError("刷新 PDF 工具栏显隐状态失败", ex); }
+            }
         }
 
         private void RefreshPopup()
@@ -860,6 +918,7 @@ namespace PdfReader
                 catch { }
             }
             DisposeSession();
+            lock (_toolbarVisibilityGate) _toolbarVisibilityRefreshers.Clear();
             SaveConfig();
             Log($"{Name} 已关闭");
         }
